@@ -1553,6 +1553,41 @@ public sealed class GameLoopOrchestratorTests
     }
 
     [Fact]
+    public async Task TickAsync_SelfIconCc_ExpiryWhileIconStillUp_RebadgesWithoutNre()
+    {
+        // Regression: the 90s banner expiry cleared _selfCc but not
+        // _selfCcFromIcon, so ApplySelfIconCc dereferenced _selfCc! on the
+        // next tick — the repeated NRE that auto-stopped live sessions.
+        var now = DateTimeOffset.UtcNow;
+        var capture = new FakeChatCaptureService("ignored");
+        var parser = new FakeChatEventParser(new ChatParseResult(null, []));
+        var adapters = new FakeAdapterValueSource
+        {
+            LatestAdapterValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["self_effect0"] = "Stunned",
+                ["self_effect_icon0"] = "1161"
+            }
+        };
+        var overlay = new RecordingOverlayRenderer();
+        var orchestrator = new GameLoopOrchestrator(
+            capture, parser, new FakeCastSpellCatalog(),
+            new FakeHeraldClientFactory(new FakeHeraldClient(null)),
+            new RecordingCcImmunityTracker(), overlay,
+            adapterValueSource: adapters,
+            ccIconIndex: new StubCcIconIndex(new Dictionary<int, ControlEffectType> { [1161] = ControlEffectType.Stun }));
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30),
+            ShardType.Default, 0, now, CancellationToken.None);
+        Assert.Equal(ControlEffectType.Stun, overlay.LastSnapshot!.SelfCc?.Effect);
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30),
+            ShardType.Default, 0, now.AddSeconds(91), CancellationToken.None);
+
+        Assert.Equal(ControlEffectType.Stun, overlay.LastSnapshot!.SelfCc?.Effect);
+    }
+
+    [Fact]
     public async Task TickAsync_SelfIconCc_ChatApplyStaysAuthoritative()
     {
         var now = DateTimeOffset.UtcNow;

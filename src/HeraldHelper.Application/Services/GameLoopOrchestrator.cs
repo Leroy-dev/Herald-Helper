@@ -723,6 +723,8 @@ public sealed class GameLoopOrchestrator : IDisposable
         if (_selfCc is not null && nowUtc - _selfCc.StartedUtc > TimeSpan.FromSeconds(90))
         {
             _selfCc = null;
+            _selfCcFromIcon = false;
+            _selfCcNoIconStreak = 0;
         }
         foreach (var stale in _attackers
                      .Where(x => nowUtc - x.Value.LastSeenUtc > TimeSpan.FromSeconds(10))
@@ -970,7 +972,7 @@ public sealed class GameLoopOrchestrator : IDisposable
                 _selfCcFromIcon = false;
                 _diagnostics?.Log("[SelfCC] icon gone — banner cleared");
             }
-            else if (_selfCc!.Effect != strongest)
+            else if (_selfCc?.Effect != strongest)
             {
                 _selfCc = new SelfCcState(strongest.Value, nowUtc);
                 _diagnostics?.Log($"[SelfCC] {strongest} (icon)");
@@ -1125,7 +1127,15 @@ public sealed class GameLoopOrchestrator : IDisposable
         }
 
         _activeCharacterStats = parsed;
-        _saveCharacterStats?.Invoke(parsed);
+        try
+        {
+            _saveCharacterStats?.Invoke(parsed);
+        }
+        catch (Exception ex)
+        {
+            _diagnostics?.Log($"[Stats] save failed: {ex.Message}");
+        }
+
         _diagnostics?.Log(
             $"[Stats] {_activeCharacterName} updated | dex={parsed.Dexterity?.ToString() ?? "-"} " +
             $"cast-speed={parsed.CastingSpeedPercent:0.##}% spell-damage={parsed.SpellDamagePercent:0.##}%");

@@ -113,7 +113,12 @@ internal sealed class RuntimeLoop : IDisposable
         }
         catch (Exception ex)
         {
-            ReportFailure($"{ex.GetType().Name}: {ex.Message}");
+            // Stack trace included — "NullReferenceException" alone gave no
+            // site to fix, and OutputBox holds the last message across stops.
+            var stack = ex.StackTrace is { Length: > 0 } s
+                ? $"\n{string.Join("\n", s.Split('\n').Take(8))}"
+                : string.Empty;
+            ReportFailure($"{ex.GetType().Name}: {ex.Message}{stack}");
         }
         finally
         {
