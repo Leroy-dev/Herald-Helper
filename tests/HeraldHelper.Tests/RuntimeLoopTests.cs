@@ -61,6 +61,34 @@ public sealed class RuntimeLoopTests
     }
 
     [Fact]
+    public async Task Start_ResetsRepeatedFailureLatch()
+    {
+        var session = new FakeRuntimeSession { ThrowAlways = true };
+        using var loop = new RuntimeLoop(
+            session,
+            () => new LoopTickInput(new ScreenRegion(0, 0, 10, 10), ShardType.Eden, 0),
+            TimeSpan.FromMinutes(1));
+        var stoppedCount = 0;
+        loop.Stopped += () => stoppedCount++;
+
+        for (var i = 0; i < 21; i++)
+        {
+            await loop.TickOnceAsync();
+        }
+
+        Assert.False(loop.IsRunning);
+        Assert.Equal(1, stoppedCount);
+
+        // Manual restart must reset the counter — otherwise the next identical
+        // failure pushes the latched count past 20 and re-stops instantly.
+        loop.Start();
+        await loop.TickOnceAsync();
+
+        Assert.True(loop.IsRunning);
+        Assert.Equal(1, stoppedCount);
+    }
+
+    [Fact]
     public void StartStop_TogglesIsRunning()
     {
         var session = new FakeRuntimeSession();
@@ -82,6 +110,8 @@ public sealed class RuntimeLoopTests
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public bool BlockTick { get; set; }
+
+        public bool ThrowAlways { get; set; }
 
         public Task TickEntered => _entered.Task;
 
@@ -105,6 +135,11 @@ public sealed class RuntimeLoopTests
         {
             Interlocked.Increment(ref _tickCount);
             _entered.TrySetResult();
+            if (ThrowAlways)
+            {
+                throw new InvalidOperationException("boom");
+            }
+
             return BlockTick
                 ? _blocked.Task
                 : Task.FromResult(new LoopTickResult("out", null, "diag"));

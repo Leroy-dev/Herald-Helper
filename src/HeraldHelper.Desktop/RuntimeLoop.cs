@@ -53,6 +53,11 @@ internal sealed class RuntimeLoop : IDisposable
         {
             _tickCts = new CancellationTokenSource();
         }
+
+        // Fresh slate on manual restart — a latched >=20 failure count would
+        // instantly re-stop the loop on the next identical error.
+        _lastFailure = null;
+        _sameFailureCount = 0;
         _timer.Start();
     }
 

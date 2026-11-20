@@ -257,7 +257,17 @@ public sealed class GameLoopOrchestrator : IDisposable
         }
 
         _activeCharacterStats = merged with { UpdatedUtc = nowUtc };
-        _saveCharacterStats?.Invoke(_activeCharacterStats);
+        try
+        {
+            _saveCharacterStats?.Invoke(_activeCharacterStats);
+        }
+        catch (Exception ex)
+        {
+            // A locked/unreachable stats DB must not fault the tick — the
+            // overlay snapshot is already updated in memory.
+            _diagnostics?.Log($"[Stats] save failed: {ex.Message}");
+        }
+
         _diagnostics?.Log(
             $"[Stats] adapters | dex={dex} str={merged.Strength?.ToString() ?? "-"} " +
             $"con={merged.Constitution?.ToString() ?? "-"} qui={merged.Quickness?.ToString() ?? "-"}");
