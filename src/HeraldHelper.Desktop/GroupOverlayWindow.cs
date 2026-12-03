@@ -19,9 +19,12 @@ namespace HeraldHelper.Desktop;
 public sealed class GroupOverlayWindow : Window
 {
     private const int MaxRows = 8;
+    private const int MaxBuffIcons = 20;
+    private const double IconSize = 16;
     private const double BarWidth = 168;
     private readonly StackPanel _panel;
     private readonly List<MemberRow> _rows = new(MaxRows);
+    private readonly IconImageLoader _iconLoader = new();
     private bool _clickable;
     private HwndSource? _source;
 
@@ -44,7 +47,7 @@ public sealed class GroupOverlayWindow : Window
         _panel = new StackPanel();
         for (var i = 0; i < MaxRows; i++)
         {
-            var row = new MemberRow();
+            var row = new MemberRow(_iconLoader);
             row.Root.Visibility = Visibility.Collapsed;
             row.Root.MouseLeftButtonDown += (_, e) =>
             {
@@ -198,9 +201,13 @@ public sealed class GroupOverlayWindow : Window
         private readonly TextBlock _hpText;
         private readonly Border _endFill;
         private readonly Border _powFill;
+        private readonly WrapPanel _icons;
+        private readonly IconImageLoader _iconLoader;
+        private string _iconSignature = string.Empty;
 
-        public MemberRow()
+        public MemberRow(IconImageLoader iconLoader)
         {
+            _iconLoader = iconLoader;
             _nameText = MakeText(13, FontWeights.SemiBold, Colors.White);
             _zoneText = MakeText(10, FontWeights.Normal, MediaColor.FromRgb(0x9D, 0xA1, 0xA6));
             _zoneText.HorizontalAlignment = System.Windows.HorizontalAlignment.Right;
@@ -279,10 +286,13 @@ public sealed class GroupOverlayWindow : Window
             vitalsGrid.Children.Add(powContainer);
             Grid.SetColumn(powContainer, 1);
 
+            _icons = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+
             var stack = new StackPanel();
             stack.Children.Add(nameGrid);
             stack.Children.Add(hpGrid);
             stack.Children.Add(vitalsGrid);
+            stack.Children.Add(_icons);
 
             Root = new Border
             {
@@ -324,6 +334,59 @@ public sealed class GroupOverlayWindow : Window
             _powFill.Width = member.PowerPercent is { } pow
                 ? (BarWidth / 2 - 1) * Math.Clamp(pow, 0, 100) / 100.0
                 : 0;
+
+            UpdateIcons(member.BuffIcons);
+        }
+
+        /// <summary>group_{i}icon{j} adapters carry the client's own buff icon
+        /// ids (0/-1 = empty slot). Rebuilds only when the id set changes —
+        /// IconImageLoader caches the composed sprites, but the WrapPanel
+        /// children themselves are cheap enough to skip per-tick.</summary>
+        private void UpdateIcons(IReadOnlyList<string> buffIcons)
+        {
+            var ids = new List<int>(Math.Min(buffIcons.Count, MaxBuffIcons));
+            foreach (var raw in buffIcons)
+            {
+                if (ids.Count >= MaxBuffIcons)
+                {
+                    break;
+                }
+                if (int.TryParse(raw, System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture, out var id) && id > 0)
+                {
+                    ids.Add(id);
+                }
+            }
+
+            var signature = string.Join(',', ids);
+            if (signature == _iconSignature)
+            {
+                return;
+            }
+            _iconSignature = signature;
+
+            _icons.Children.Clear();
+            foreach (var id in ids)
+            {
+                var sprite = IconCatalog.FindBestForSpell(id);
+                var image = _iconLoader.Load(sprite);
+                if (image is null)
+                {
+                    continue;
+                }
+                var icon = new System.Windows.Controls.Image
+                {
+                    Source = image,
+                    Width = IconSize,
+                    Height = IconSize,
+                    Margin = new Thickness(0, 0, 2, 2),
+                    ToolTip = ClientIconSpellMap.NameForIcon(id)
+                };
+                _icons.Children.Add(icon);
+            }
+            _icons.Visibility = _icons.Children.Count == 0
+                ? Visibility.Collapsed
+                : Visibility.Visible;
         }
 
         private static MediaColor HpColor(int? percent) => percent switch
