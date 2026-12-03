@@ -165,8 +165,13 @@ internal sealed class IconImageLoader
         }
 
         var relativePath = spriteSheet["blackthorn/".Length..].Replace('/', Path.DirectorySeparatorChar);
+        // Client-table icons (gamedata.mpk icon sheets) live under
+        // blackthorn-tables/icons; charplan-crawled sheets stay under
+        // blackthorn-charplan/assets/icons. Tables win on overlap.
         return HeraldHelper.Infrastructure.Casting.DataPaths
-            .FindFile("blackthorn-charplan", "assets", "icons", relativePath);
+            .FindFile("blackthorn-tables", "icons", relativePath)
+            ?? HeraldHelper.Infrastructure.Casting.DataPaths
+                .FindFile("blackthorn-charplan", "assets", "icons", relativePath);
     }
 
     private static bool IsValidRect(BitmapSource source, Int32Rect rect)

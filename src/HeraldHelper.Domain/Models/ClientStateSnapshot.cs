@@ -25,7 +25,10 @@ public sealed record ClientStateSnapshot(
     /// <summary>True when the EFFECTS array was actually scanned this poll —
     /// an empty <see cref="SelfEffects"/> then means "no buffs", not
     /// "unavailable" (mem-stats off / unbound).</summary>
-    bool SelfEffectsPolled = false)
+    bool SelfEffectsPolled = false,
+    /// <summary>Shard the adapter feed came from — icon ids resolve against
+    /// shard-specific client tables (Eden charplan vs Blackthorn gamedata).</summary>
+    ShardType Shard = ShardType.Default)
 {
     public static readonly ClientStateSnapshot Empty = new(
         [], [], [], null, null, false, null, null, null, null, null, null);

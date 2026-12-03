@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using HeraldHelper.Domain.Enums;
 using HeraldHelper.Domain.Models;
 
 namespace HeraldHelper.Application.Services;
@@ -13,10 +14,12 @@ namespace HeraldHelper.Application.Services;
 public static class ClientStateExtractor
 {
     private const int MaxGroupSlots = 8;
-    private const int MaxGroupBuffIcons = 30;
+    private const int MaxGroupBuffIcons = 50;
     private const int MaxPetSlots = 8;
 
-    public static ClientStateSnapshot Extract(IReadOnlyDictionary<string, string>? values)
+    public static ClientStateSnapshot Extract(
+        IReadOnlyDictionary<string, string>? values,
+        ShardType shard = ShardType.Default)
     {
         if (values is null || values.Count == 0)
         {
@@ -38,7 +41,8 @@ public static class ClientStateExtractor
             TimerSeconds: ReadNumber(values, "timer_time"),
             Vitals: ExtractVitals(values),
             TargetHealthPercent: ReadInt(values, "summary_target_hits"),
-            SelfEffectsPolled: values.ContainsKey("self_effects_polled"));
+            SelfEffectsPolled: values.ContainsKey("self_effects_polled"),
+            Shard: shard);
     }
 
     /// <summary>summary_player_hits/power/end are live percents; stats_* are

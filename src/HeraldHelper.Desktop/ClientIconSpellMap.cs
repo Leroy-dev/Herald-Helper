@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.IO;
+using HeraldHelper.Domain.Enums;
 
 namespace HeraldHelper.Desktop;
 
@@ -11,18 +12,21 @@ namespace HeraldHelper.Desktop;
 internal static class ClientIconSpellMap
 {
     private static readonly Lazy<IReadOnlyDictionary<int, string>> NamesLazy =
-        new(Load);
+        new(() => Load("client-tables"));
+    private static readonly Lazy<IReadOnlyDictionary<int, string>> BtNamesLazy =
+        new(() => Load("blackthorn-tables"));
 
     /// <summary>Real spell name for a client icon id, or null when the icon
     /// has no spell link (frames, borders, generic markers).</summary>
-    public static string? NameForIcon(int iconId)
+    public static string? NameForIcon(int iconId, ShardType shard = ShardType.Default)
     {
-        return NamesLazy.Value.TryGetValue(iconId, out var name) ? name : null;
+        var names = shard == ShardType.Blackthorn ? BtNamesLazy.Value : NamesLazy.Value;
+        return names.TryGetValue(iconId, out var name) ? name : null;
     }
 
-    private static IReadOnlyDictionary<int, string> Load()
+    private static IReadOnlyDictionary<int, string> Load(string tableDir)
     {
-        var root = FindTableRoot();
+        var root = FindTableRoot(tableDir);
         if (root is null)
         {
             return new Dictionary<int, string>();
@@ -76,6 +80,6 @@ internal static class ClientIconSpellMap
         return result;
     }
 
-    private static string? FindTableRoot() =>
-        HeraldHelper.Infrastructure.Casting.DataPaths.FindDirectory("client-tables");
+    private static string? FindTableRoot(string tableDir) =>
+        HeraldHelper.Infrastructure.Casting.DataPaths.FindDirectory(tableDir);
 }

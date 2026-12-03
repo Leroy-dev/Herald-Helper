@@ -163,7 +163,8 @@ public sealed class DesktopOverlayRenderer : IOverlayRenderer, IDisposable
             _groupWindow.SetMemberClickable(overlay.GroupClickHeal && groupMembers is { Count: > 0 });
             _groupWindow.Update(
                 groupMembers,
-                gx, gy, groupSize, overlay.EffectiveGroupFontFamily, outlineColor);
+                gx, gy, groupSize, overlay.EffectiveGroupFontFamily, outlineColor,
+                snapshot.ClientState?.Shard ?? HeraldHelper.Domain.Enums.ShardType.Default);
 
             if (overlay.HealZoneEnabled)
             {
@@ -434,7 +435,7 @@ public sealed class DesktopOverlayRenderer : IOverlayRenderer, IDisposable
         foreach (var effect in state.SelfEffects)
         {
             lines.Add((effect.Name, buffColor,
-                effect.IconId > 0 ? IconCatalog.FindBestForSpell(effect.IconId) : null));
+                effect.IconId > 0 ? ClientIconResolver.Find(effect.IconId, state.Shard) : null));
         }
 
         lines.AddRange(state.Buffs
@@ -470,8 +471,8 @@ public sealed class DesktopOverlayRenderer : IOverlayRenderer, IDisposable
         // client icons.csv→spells.csv link when the id maps to a spell.
         foreach (var iconId in pet.EffectIconIds)
         {
-            var sprite = IconCatalog.FindBestForSpell(iconId);
-            var name = ClientIconSpellMap.NameForIcon(iconId);
+            var sprite = ClientIconResolver.Find(iconId, state.Shard);
+            var name = ClientIconSpellMap.NameForIcon(iconId, state.Shard);
             if (sprite is not null || name is not null)
             {
                 lines.Add((name ?? string.Empty, petColor, sprite));

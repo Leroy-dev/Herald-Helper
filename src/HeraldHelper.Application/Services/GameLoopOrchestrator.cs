@@ -169,7 +169,7 @@ public sealed class GameLoopOrchestrator : IDisposable
         TrackAbilityHits(parseResult, shardType, resistPercent, nowUtc);
         TrackNegationEvents(parseResult, nowUtc);
         TrackCombatEvents(parseResult, shardType, nowUtc);
-        await RenderFrameAsync(frame.OcrText, nowUtc, cancellationToken);
+        await RenderFrameAsync(frame.OcrText, nowUtc, shardType, cancellationToken);
         tickStopwatch.Stop();
         _diagnostics?.Log($"[Timing] tick: {tickStopwatch.ElapsedMilliseconds} ms");
     }
@@ -709,7 +709,7 @@ public sealed class GameLoopOrchestrator : IDisposable
         }
     }
 
-    private async Task RenderFrameAsync(string ocrText, DateTimeOffset nowUtc, CancellationToken cancellationToken)
+    private async Task RenderFrameAsync(string ocrText, DateTimeOffset nowUtc, ShardType shardType, CancellationToken cancellationToken)
     {
         var timers = _ccImmunityTracker.GetActiveTimers(nowUtc);
         UpdateReadyAlert(timers, nowUtc);
@@ -747,7 +747,7 @@ public sealed class GameLoopOrchestrator : IDisposable
             _broadcastCc.Remove(stale);
         }
 
-        var clientState = ClientStateExtractor.Extract(_adapterValueSource?.LatestAdapterValues);
+        var clientState = ClientStateExtractor.Extract(_adapterValueSource?.LatestAdapterValues, shardType);
         ApplySelfIconCc(clientState, nowUtc);
 
         var snapshot = new OverlaySnapshot(

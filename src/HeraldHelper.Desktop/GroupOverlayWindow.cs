@@ -153,7 +153,8 @@ public sealed class GroupOverlayWindow : Window
         double y,
         int fontSize,
         string fontFamily,
-        MediaColor outlineColor)
+        MediaColor outlineColor,
+        ShardType shard = ShardType.Default)
     {
         if (members is null || members.Count == 0)
         {
@@ -175,7 +176,7 @@ public sealed class GroupOverlayWindow : Window
         var shown = Math.Min(members.Count, MaxRows);
         for (var i = 0; i < shown; i++)
         {
-            _rows[i].Update(members[i], fontSize, family);
+            _rows[i].Update(members[i], fontSize, family, shard);
             _rows[i].Root.Visibility = Visibility.Visible;
         }
         for (var i = shown; i < MaxRows; i++)
@@ -204,6 +205,7 @@ public sealed class GroupOverlayWindow : Window
         private readonly WrapPanel _icons;
         private readonly IconImageLoader _iconLoader;
         private string _iconSignature = string.Empty;
+        private ShardType _lastIconShard = ShardType.Default;
 
         public MemberRow(IconImageLoader iconLoader)
         {
@@ -302,7 +304,7 @@ public sealed class GroupOverlayWindow : Window
             };
         }
 
-        public void Update(GroupMemberState member, int fontSize, FontFamily family)
+        public void Update(GroupMemberState member, int fontSize, FontFamily family, ShardType shard)
         {
             Slot = member.Index;
             _nameText.FontSize = fontSize;
@@ -335,14 +337,14 @@ public sealed class GroupOverlayWindow : Window
                 ? (BarWidth / 2 - 1) * Math.Clamp(pow, 0, 100) / 100.0
                 : 0;
 
-            UpdateIcons(member.BuffIcons);
+            UpdateIcons(member.BuffIcons, shard);
         }
 
         /// <summary>group_{i}icon{j} adapters carry the client's own buff icon
         /// ids (0/-1 = empty slot). Rebuilds only when the id set changes —
         /// IconImageLoader caches the composed sprites, but the WrapPanel
         /// children themselves are cheap enough to skip per-tick.</summary>
-        private void UpdateIcons(IReadOnlyList<string> buffIcons)
+        private void UpdateIcons(IReadOnlyList<string> buffIcons, ShardType shard)
         {
             var ids = new List<int>(Math.Min(buffIcons.Count, MaxBuffIcons));
             foreach (var raw in buffIcons)
@@ -359,16 +361,19 @@ public sealed class GroupOverlayWindow : Window
             }
 
             var signature = string.Join(',', ids);
-            if (signature == _iconSignature)
+            // Shard switches invalidate cached sprites — ids collide across
+            // the Eden/Blackthorn icon tables.
+            if (signature == _iconSignature && shard == _lastIconShard)
             {
                 return;
             }
             _iconSignature = signature;
+            _lastIconShard = shard;
 
             _icons.Children.Clear();
             foreach (var id in ids)
             {
-                var sprite = IconCatalog.FindBestForSpell(id);
+                var sprite = ClientIconResolver.Find(id, shard);
                 var image = _iconLoader.Load(sprite);
                 if (image is null)
                 {
@@ -380,7 +385,7 @@ public sealed class GroupOverlayWindow : Window
                     Width = IconSize,
                     Height = IconSize,
                     Margin = new Thickness(0, 0, 2, 2),
-                    ToolTip = ClientIconSpellMap.NameForIcon(id)
+                    ToolTip = ClientIconSpellMap.NameForIcon(id, shard)
                 };
                 _icons.Children.Add(icon);
             }
