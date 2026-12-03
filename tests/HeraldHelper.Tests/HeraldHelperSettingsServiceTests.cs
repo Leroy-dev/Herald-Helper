@@ -46,7 +46,7 @@ public sealed class HeraldHelperSettingsServiceTests : IDisposable
         Assert.Equal("Dark", service.Value.Appearance.Theme);
         Assert.Equal("#007ACC", service.Value.Appearance.AccentColor);
         Assert.True(service.Value.Auth.AutoRefreshEnabled);
-        Assert.Equal(25, service.Value.Auth.AutoRefreshMinutes);
+        Assert.Equal(10, service.Value.Auth.AutoRefreshMinutes);
     }
 
     [Fact]

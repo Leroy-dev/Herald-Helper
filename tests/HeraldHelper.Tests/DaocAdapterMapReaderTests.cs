@@ -30,6 +30,7 @@ public sealed class DaocAdapterMapReaderTests
         public void WriteBytes(long addr, params byte[] data) => Write(addr, data);
         public void WriteAscii(long addr, string s) => Write(addr, Encoding.ASCII.GetBytes(s));
         public void WriteF64(long addr, double v) => Write(addr, BitConverter.GetBytes(v));
+        public void WriteF32(long addr, float v) => Write(addr, BitConverter.GetBytes(v));
 
         public byte[]? Read(long addr, int size)
         {
@@ -75,6 +76,17 @@ public sealed class DaocAdapterMapReaderTests
             WriteF64(rec + DaocAdapterMapReader.RecordNumericValue, value);
             WriteBytes(rec + DaocAdapterMapReader.RecordNumericBound,
                 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0xFF);
+            return rec;
+        }
+
+        /// <summary>BT numeric record (game1127.dll): floats @+8/+0xC, 0xFF7FFFFF sentinel @+0x10.</summary>
+        public long BtNumericRecord(float aux, float live)
+        {
+            var rec = Alloc(DaocAdapterMapReader.RecordReadSize, out _);
+            WriteU32(rec, 0x00946A10); // type tag observed live on Blackthorn
+            WriteF32(rec + 8, aux);
+            WriteF32(rec + 0xC, live);
+            WriteBytes(rec + 0x10, 0xFF, 0xFF, 0x7F, 0xFF);
             return rec;
         }
 
@@ -163,6 +175,26 @@ public sealed class DaocAdapterMapReaderTests
 
         Assert.Equal("+14%", DaocAdapterMapReader.DecodeRecord(h.Read, h.TextRecord("+14%")));
         Assert.Equal("Forest Sauvage", DaocAdapterMapReader.DecodeRecord(h.Read, h.TextRecord("Forest Sauvage")));
+    }
+
+    [Fact]
+    public void DecodeRecord_BtNumericRecord_ReturnsLiveFloat()
+    {
+        var h = new FakeHeap();
+
+        // group_level0 observed live: {aux 50.0, live 35.0} on a level-35 toon.
+        Assert.Equal("35", DaocAdapterMapReader.DecodeRecord(h.Read, h.BtNumericRecord(50f, 35f)));
+        Assert.Equal("60", DaocAdapterMapReader.DecodeRecord(h.Read, h.BtNumericRecord(100f, 60f)));
+        Assert.Equal("73.5", DaocAdapterMapReader.DecodeRecord(h.Read, h.BtNumericRecord(100f, 73.5f)));
+    }
+
+    [Fact]
+    public void DecodeRecord_BtSentinelWithoutFiniteLive_ReturnsNull()
+    {
+        var h = new FakeHeap();
+        var rec = h.BtNumericRecord(1f, float.NaN);
+
+        Assert.Null(DaocAdapterMapReader.DecodeRecord(h.Read, rec));
     }
 
     [Fact]

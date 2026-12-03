@@ -46,6 +46,14 @@ public static class DaocAdapterMapReader
     private static readonly byte[] NumericBoundSentinel =
         [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xEF, 0xFF]; // double.MinValue LE
 
+    // Blackthorn client (game1127.dll) numeric record: 0x14 bytes — aux float
+    // @+0x08, live float @+0x0C, 0xFF7FFFFF (float NaN) sentinel @+0x10.
+    // Live-verified: group_level0 = {50.0, 35.0} for a level-35 toon, so the
+    // middle slot is the value, mirroring the Eden double layout.
+    private const int BtNumericSentinelOffset = 0x10;
+    private const int BtNumericLiveOffset = 0x0C;
+    private static readonly byte[] BtNumericSentinel = [0xFF, 0xFF, 0x7F, 0xFF];
+
     public static bool IsHeapPointer(uint p) => p is >= 0x10000 and < 0x7FFF0000;
 
     /// <summary>Decode the node's std::string name (SSO inline or heap pointer).</summary>
@@ -182,6 +190,18 @@ public static class DaocAdapterMapReader
         {
             var value = BitConverter.ToDouble(rec, RecordNumericValue);
             if (double.IsFinite(value) && Math.Abs(value) < 1e15)
+            {
+                return FormatNumber(value);
+            }
+        }
+
+        // BT numeric record: 0xFF7FFFFF sentinel @+0x10, live float @+0x0C.
+        // Checked before the text shape — ASCII text can never contain 0xFF,
+        // and a BT numeric's size/cap fields alias the next record's floats.
+        if (rec.AsSpan(BtNumericSentinelOffset, 4).SequenceEqual(BtNumericSentinel))
+        {
+            var value = BitConverter.ToSingle(rec, BtNumericLiveOffset);
+            if (float.IsFinite(value) && Math.Abs(value) < 1e15)
             {
                 return FormatNumber(value);
             }
