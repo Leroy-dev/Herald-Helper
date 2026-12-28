@@ -12,7 +12,7 @@
       },
       "expected": {
         "targetName": "Alice",
-        "targetIsLoading": true
+        "targetIsLoading": false
       },
       "shard": "Eden",
       "resistPercent": 0
@@ -29,7 +29,7 @@
       },
       "expected": {
         "targetName": "Alice",
-        "targetIsLoading": true,
+        "targetIsLoading": false,
         "activeCastSpellName": "Bolt",
         "activeCastRemainingSeconds": 2.5
       },

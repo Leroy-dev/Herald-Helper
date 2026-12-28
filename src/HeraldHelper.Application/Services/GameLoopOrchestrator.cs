@@ -11,6 +11,14 @@ public sealed class GameLoopOrchestrator : IDisposable
 {
     private static readonly TimeSpan FailedLookupRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan IncompleteProfileRefreshDelay = TimeSpan.FromSeconds(30);
+    /// Floor between consecutive herald API bursts — rapid tab-targeting
+    /// otherwise fires a lookup per target and the shard herald 429s.
+    private static readonly TimeSpan MinApiCallInterval = TimeSpan.FromMilliseconds(500);
+    /// Per-name backoff after a failed lookup, keyed by HTTP status: a 400
+    /// means the name itself is unresolvable (decorations, typos) so it backs
+    /// off far longer than a transient 429.
+    private static readonly TimeSpan BadRequestBackoff = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan RateLimitBackoff = TimeSpan.FromSeconds(30);
     /// summary_target polls lag chat 'You target' lines by a cycle — a stale
     /// emit right after a real switch must not flip the target back.
     private static readonly TimeSpan AdapterTargetLagWindow = TimeSpan.FromSeconds(3);
@@ -40,6 +48,11 @@ public sealed class GameLoopOrchestrator : IDisposable
     // Shard-scoped: a mob named "Bob" on Eden must not suppress a player
     // "Bob" lookup on another shard for the rest of the session.
     private readonly HashSet<string> _knownNonPlayerTargets = new(StringComparer.OrdinalIgnoreCase);
+    // Per-name lookup backoff: shard:name -> don't query before this time.
+    // Stops tab-targeting the same failing name from storming the herald.
+    private readonly Dictionary<string, DateTimeOffset> _failedLookups = new(StringComparer.OrdinalIgnoreCase);
+    /// Synthetic-time stamp of the last dispatched lookup — throttles bursts.
+    private DateTimeOffset _lastLookupStartUtc = DateTimeOffset.MinValue;
     private static string NonPlayerKey(ShardType shard, string name) => $"{shard}:{name.Trim()}";
     private readonly Dictionary<string, DateTimeOffset> _lastMeleeStyleHitAtUtc = new(StringComparer.OrdinalIgnoreCase);
     private DateTimeOffset _lastParsedTargetAtUtc = DateTimeOffset.MinValue;
@@ -384,7 +397,28 @@ public sealed class GameLoopOrchestrator : IDisposable
 
         // summary_target renders as a small block — the name is the first line.
         var name = raw.Split('\n', '\r')[0].Trim().Trim('"', '\'', '.', ',');
+        name = StripTargetDecorations(name);
         return name.Length is >= 2 and <= 40 && !name.Contains('=') ? name : null;
+    }
+
+    /// <summary>The adapter decorates target names the chat parser already
+    /// folds — trailing "+"/"-" markers and a leading "the ". Feeding those to
+    /// the shard herald produces 400s on names that resolve fine clean.</summary>
+    private static string StripTargetDecorations(string name)
+    {
+        var trimmed = name.Trim();
+        while (trimmed.Length > 0 && !char.IsLetterOrDigit(trimmed[0]))
+        {
+            trimmed = trimmed[1..];
+        }
+        while (trimmed.Length > 0 && !char.IsLetterOrDigit(trimmed[^1]))
+        {
+            trimmed = trimmed[..^1];
+        }
+        trimmed = trimmed.Trim();
+        return trimmed.StartsWith("the ", StringComparison.OrdinalIgnoreCase)
+            ? trimmed[4..].TrimStart()
+            : trimmed;
     }
 
     private void TrackCastEvents(ChatParseResult parseResult, DateTimeOffset nowUtc)
@@ -466,7 +500,17 @@ public sealed class GameLoopOrchestrator : IDisposable
         {
             _lastParsedTargetAtUtc = nowUtc;
         }
-        var targetEvent = newTargetEvents.LastOrDefault();
+        // Only the positionally-LAST visible mention may drive a switch. The
+        // tracker forgets names after two frames without their line visible —
+        // so when a stale "You target" line resurfaces above the genuine
+        // current target (OCR flicker, scrollback misread), it counts as new
+        // while the real target does not. Taking the last *new* event would
+        // flip back to the stale target; in a linear scrollback the bottom-most
+        // mention is always the newest click.
+        var lastVisible = visibleTargetEvents.LastOrDefault();
+        var targetEvent = lastVisible is not null && newTargetEvents.Contains(lastVisible)
+            ? lastVisible
+            : null;
         if (targetEvent is null
             && parseResult.TargetEvent is not null
             && IsCurrentTarget(parseResult.TargetEvent.Name))
@@ -1225,7 +1269,7 @@ public sealed class GameLoopOrchestrator : IDisposable
                 previousLookup = ResetCurrentTargetLocked(targetName, shardType, effectiveMembership);
                 RestoreCachedPlayerTargetLocked(targetEvent, shardType);
                 SetPendingPlayerTargetLocked(targetEvent);
-                startedLookup = StartTargetLookupLocked(targetName, shardType, cancellationToken);
+                startedLookup = StartTargetLookupLocked(targetName, shardType, nowUtc, cancellationToken);
             }
             else
             {
@@ -1247,7 +1291,7 @@ public sealed class GameLoopOrchestrator : IDisposable
                     && nowUtc - _lastLookupAtUtc >= IncompleteProfileRefreshDelay;
                 if (_targetLookupTask is null && (shouldRetryMissingProfile || shouldRefreshIncompleteProfile))
                 {
-                    startedLookup = StartTargetLookupLocked(targetName, shardType, cancellationToken);
+                    startedLookup = StartTargetLookupLocked(targetName, shardType, nowUtc, cancellationToken);
                 }
             }
         }
@@ -1332,6 +1376,7 @@ public sealed class GameLoopOrchestrator : IDisposable
     private bool StartTargetLookupLocked(
         string targetName,
         ShardType shardType,
+        DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {
         if (_targetLookupTask is not null)
@@ -1339,8 +1384,29 @@ public sealed class GameLoopOrchestrator : IDisposable
             return false;
         }
 
+        // A name that just failed backs off per-name — tab-targeting back to
+        // it must not re-fire immediately. The retry path keeps evaluating
+        // each tick and this returns true once the backoff lapses.
+        var backoffKey = NonPlayerKey(shardType, targetName);
+        if (_failedLookups.TryGetValue(backoffKey, out var notBeforeUtc)
+            && nowUtc < notBeforeUtc)
+        {
+            return false;
+        }
+
+        // Throttle consecutive lookups — tab-targeting a group fires one per
+        // target and the shard herald 429s under the burst. Both callers
+        // re-evaluate every tick, so a deferred lookup fires on the first
+        // tick past the interval; uses the tick's synthetic clock like the
+        // rest of the retry logic.
+        if (nowUtc - _lastLookupStartUtc < MinApiCallInterval)
+        {
+            return false;
+        }
+
         var client = _heraldClientFactory.Resolve(shardType);
         _lastLookupStartedAtUtc = DateTimeOffset.UtcNow;
+        _lastLookupStartUtc = nowUtc;
         _targetLookupCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         _targetLookupTask = LookupTargetAsync(
             client,
@@ -1434,6 +1500,7 @@ public sealed class GameLoopOrchestrator : IDisposable
             }
 
             _lastLookupAtUtc = nowUtc;
+            ClearLoadingPlaceholderLocked(result.TargetName);
             if (result.Profile is null)
             {
                 if (result.Error is null)
@@ -1446,7 +1513,9 @@ public sealed class GameLoopOrchestrator : IDisposable
                 }
                 else
                 {
-                    _nextTargetLookupAtUtc = nowUtc.Add(FailedLookupRetryDelay);
+                    var backoff = LookupBackoffFor(result.Error);
+                    _failedLookups[NonPlayerKey(result.ShardType, result.TargetName)] = nowUtc.Add(backoff);
+                    _nextTargetLookupAtUtc = nowUtc.Add(backoff);
                 }
             }
             else if (HasPlayerData(result.Profile))
@@ -1457,6 +1526,7 @@ public sealed class GameLoopOrchestrator : IDisposable
                     profile = profile with { Name = result.TargetName };
                 }
 
+                _failedLookups.Remove(NonPlayerKey(result.ShardType, result.TargetName));
                 _lastTarget = profile;
                 _currentTargetMembership = TargetMembership.Member;
                 _nextTargetLookupAtUtc = DateTimeOffset.MaxValue;
@@ -1502,6 +1572,19 @@ public sealed class GameLoopOrchestrator : IDisposable
         }
     }
 
+    /// <summary>A failed or negative lookup must not leave the overlay showing
+    /// "Loading..." forever — drop the placeholder flag so the bare name shows.
+    /// A later successful retry still overwrites this with the full profile.</summary>
+    private void ClearLoadingPlaceholderLocked(string targetName)
+    {
+        if (_lastTarget is not null
+            && _lastTarget.IsLoading
+            && string.Equals(_lastTarget.Name, targetName, StringComparison.OrdinalIgnoreCase))
+        {
+            _lastTarget = _lastTarget with { IsLoading = false };
+        }
+    }
+
     /// <summary>A lookup result with no player fields is a clicked
     /// mob/NPC/object — never let it overwrite the last resolved player.</summary>
     private static bool HasPlayerData(TargetProfile? profile) =>
@@ -1514,9 +1597,31 @@ public sealed class GameLoopOrchestrator : IDisposable
 
     private static bool IsIncomplete(TargetProfile profile)
     {
-        return string.IsNullOrWhiteSpace(profile.Guild)
-            || profile.Level is null
+        // Guild is deliberately absent — guildless players are common and a
+        // missing guild is a valid final state, not a parse gap. Treating it
+        // as incomplete re-queries herald every 30s forever, burning the
+        // shard's tiny rate budget that real clicks need.
+        return profile.Level is null
             || string.IsNullOrWhiteSpace(profile.RealmRank);
+    }
+
+    /// <summary>Backoff for a failed lookup by HTTP status — a 400 means the
+    /// name itself can't resolve (decorations the sanitizer missed), a 429 is
+    /// the herald rate-limiting, anything else is a transient blip.</summary>
+    private static TimeSpan LookupBackoffFor(Exception? error)
+    {
+        if (error is System.Net.Http.HttpRequestException hre && hre.StatusCode is { } status)
+        {
+            if (status == System.Net.HttpStatusCode.BadRequest)
+            {
+                return BadRequestBackoff;
+            }
+            if (status == System.Net.HttpStatusCode.TooManyRequests)
+            {
+                return RateLimitBackoff;
+            }
+        }
+        return FailedLookupRetryDelay;
     }
 
     private string? GetTargetClass(string targetName)

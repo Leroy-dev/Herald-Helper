@@ -1,13 +1,23 @@
 using System.Net;
-using System.Text.RegularExpressions;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using HeraldHelper.Application.Contracts;
 using HeraldHelper.Domain.Models;
 using HeraldHelper.Infrastructure.Auth;
 
 namespace HeraldHelper.Infrastructure.Herald;
 
-public sealed partial class BlackthornHeraldClient : IHeraldClient
+/// <summary>Blackthorn player lookups go through the game backend's JSON API
+/// rather than the herald HTML — the herald aggressively rate-limits (429 after
+/// a handful of page scrapes), while the game-live endpoint answers the same
+/// data as clean JSON without throttling.</summary>
+public sealed class BlackthornHeraldClient : IHeraldClient
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
     private readonly HttpClient _httpClient;
     private readonly Func<ShardAuthBundle>? _getAuth;
 
@@ -19,7 +29,7 @@ public sealed partial class BlackthornHeraldClient : IHeraldClient
 
     public async Task<TargetProfile?> GetTargetProfileAsync(string targetName, CancellationToken cancellationToken)
     {
-        var url = $"https://herald.blackthorn-daoc.com/stats/player/{Uri.EscapeDataString(targetName)}";
+        var url = $"https://game-live.blackthorn-daoc.com/api/player/{Uri.EscapeDataString(targetName)}";
         using var req = new HttpRequestMessage(HttpMethod.Get, url);
         AddAuthHeaders(req);
         using var resp = await _httpClient.SendAsync(req, cancellationToken);
@@ -30,50 +40,16 @@ public sealed partial class BlackthornHeraldClient : IHeraldClient
             return null;
         }
         resp.EnsureSuccessStatusCode();
-        var html = await resp.Content.ReadAsStringAsync(cancellationToken);
+        var json = await resp.Content.ReadAsStringAsync(cancellationToken);
 
-        var guild = MatchOne(html, @"<a\b[^>]*href=""/stats/guild/[^""]+""[^>]*>(.*?)</a>");
-        var @class = MatchOne(html, @"<td\b[^>]*class=""[^""]*\bclassName\b[^""]*""[^>]*>.*?<a\b[^>]*href=""/stats/players/realmpoints/[^""]+""[^>]*>(.*?)</a>");
-        var levelText = MatchOne(html, @"<td\b[^>]*class=""[^""]*\bLevel\b[^""]*""[^>]*>(.*?)</td>");
-        var rr = MatchOne(html, @"<td\b[^>]*class=""[^""]*\bRR\b[^""]*""[^>]*>(.*?)</td>");
-        var solo = MatchStatAllTime(html, "Solo");
-
-        int? level = int.TryParse(levelText, out var levelValue) ? levelValue : null;
-        return new TargetProfile(targetName, guild, @class, level, rr, solo);
-    }
-
-    private static string? MatchOne(string input, string pattern, int captureIndex = 1)
-    {
-        var m = Regex.Match(input, pattern, RegexOptions.Singleline | RegexOptions.IgnoreCase);
-        return m.Success ? CleanText(m.Groups[captureIndex].Value) : null;
-    }
-
-    private static int? MatchStatAllTime(string input, string label)
-    {
-        var pattern = $@"<tr\b[^>]*>.*?<td\b[^>]*>\s*{Regex.Escape(label)}\s*</td>(.*?)</tr>";
-        var row = Regex.Match(input, pattern, RegexOptions.Singleline | RegexOptions.IgnoreCase);
-        if (!row.Success)
+        var dto = JsonSerializer.Deserialize<PlayerDto>(json, JsonOptions);
+        if (dto is null)
         {
             return null;
         }
 
-        var values = Regex.Matches(row.Groups[1].Value, @"<td\b[^>]*>(.*?)</td>", RegexOptions.Singleline | RegexOptions.IgnoreCase)
-            .Select(x => CleanText(x.Groups[1].Value))
-            .Where(x => !string.IsNullOrWhiteSpace(x) && x != "-")
-            .ToList();
-        if (values.Count == 0)
-        {
-            return null;
-        }
-
-        var raw = values[^1].Replace(",", string.Empty, StringComparison.Ordinal);
-        return int.TryParse(raw, out var value) ? value : null;
-    }
-
-    private static string CleanText(string value)
-    {
-        var withoutTags = Regex.Replace(value, "<.*?>", string.Empty, RegexOptions.Singleline);
-        return WebUtility.HtmlDecode(withoutTags).Trim();
+        var solo = dto.KillsAlbionSolo + dto.KillsMidgardSolo + dto.KillsHiberniaSolo;
+        return new TargetProfile(targetName, dto.Guild, dto.Class, dto.Level, dto.RealmRank, solo);
     }
 
     private void AddAuthHeaders(HttpRequestMessage req)
@@ -88,5 +64,29 @@ public sealed partial class BlackthornHeraldClient : IHeraldClient
         {
             req.Headers.TryAddWithoutValidation("user-agent", auth.UserAgent);
         }
+    }
+
+    private sealed class PlayerDto
+    {
+        [JsonPropertyName("guild")]
+        public string? Guild { get; set; }
+
+        [JsonPropertyName("class")]
+        public string? Class { get; set; }
+
+        [JsonPropertyName("level")]
+        public int? Level { get; set; }
+
+        [JsonPropertyName("realmRank")]
+        public string? RealmRank { get; set; }
+
+        [JsonPropertyName("killsAlbionSolo")]
+        public int KillsAlbionSolo { get; set; }
+
+        [JsonPropertyName("killsMidgardSolo")]
+        public int KillsMidgardSolo { get; set; }
+
+        [JsonPropertyName("killsHiberniaSolo")]
+        public int KillsHiberniaSolo { get; set; }
     }
 }

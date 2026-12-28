@@ -700,7 +700,12 @@ public sealed class DesktopOverlayRenderer : IOverlayRenderer, IDisposable
 
     internal static bool IsRealPlayerTarget(TargetProfile target)
     {
+        // A bare name-only profile is a confirmed player click whose herald
+        // lookup failed or came back negative — mobs never reach the target
+        // slot (membership filters them upstream), so render the bare name
+        // rather than hiding the target entirely.
         return target.IsLoading
+            || !string.IsNullOrWhiteSpace(target.Name)
             || !string.IsNullOrWhiteSpace(target.Class)
             || !string.IsNullOrWhiteSpace(target.Guild)
             || target.Level is not null

@@ -613,6 +613,50 @@ public sealed class GameLoopOrchestratorTests
     }
 
     [Fact]
+    public async Task TickAsync_StaleTargetResurfacingAfterEvictionDoesNotFlipTarget()
+    {
+        // Live bug: the dedupe tracker forgets a name after 2 frames without its
+        // line visible. When the stale "You target" line resurfaces afterwards
+        // (OCR flicker, scrollback misread), it counts as brand-new — and since
+        // the genuine current target is not *new*, the stale line wins the
+        // switch even though it sits ABOVE the real target in the scrollback.
+        var now = DateTimeOffset.UtcNow;
+        var alice = new TargetEvent("Alice", TargetMembership.Member, 1);
+        var bob = new TargetEvent("Bob", TargetMembership.Member, 1);
+        var parser = new SequenceChatEventParser(
+        [
+            new ChatParseResult(alice, [], VisibleTargetEvents: [alice]),   // click Alice
+            new ChatParseResult(null, []),                                  // line gone (miss 1)
+            new ChatParseResult(null, []),                                  // line gone (miss 2) → Alice forgotten
+            new ChatParseResult(bob, [], VisibleTargetEvents: [bob]),       // click Bob
+            new ChatParseResult(bob, [], VisibleTargetEvents: [alice, bob]) // stale Alice resurfaces above Bob
+        ]);
+        var heraldClient = new NamedHeraldClient(new Dictionary<string, TargetProfile?>
+        {
+            ["Alice"] = new TargetProfile("Alice", "Old", "Hero", 50, "RR1L0", 0),
+            ["Bob"] = new TargetProfile("Bob", "New", "Hero", 50, "RR2L0", 0)
+        });
+        var overlay = new RecordingOverlayRenderer();
+        var orchestrator = new GameLoopOrchestrator(
+            new FakeChatCaptureService("ignored"),
+            parser,
+            new FakeCastSpellCatalog(),
+            new FakeHeraldClientFactory(heraldClient),
+            new RecordingCcImmunityTracker(),
+            overlay);
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now, CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(1), CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(2), CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(3), CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(4), CancellationToken.None);
+
+        // The positionally-last mention is Bob — a resurfaced stale line above
+        // it must never flip the target back.
+        Assert.Equal("Bob", overlay.LastSnapshot!.Target?.Name);
+    }
+
+    [Fact]
     public async Task TickAsync_SkipsDuplicateHitsWithinSameTick()
     {
         var hit = new AbilityHit("TargetA", "Slam", "s", ControlEffectType.Stun, 5, true);
@@ -1082,6 +1126,58 @@ public sealed class GameLoopOrchestratorTests
         await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(1), CancellationToken.None);
         Assert.Equal("TargetA", overlay.LastSnapshot!.Target?.Name);
         Assert.Equal("Hero", overlay.LastSnapshot.Target?.Class);
+    }
+
+    [Fact]
+    public async Task TickAsync_FailedLookupClearsLoadingAndKeepsBareName()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var heraldClient = new NamedHeraldClient(new Dictionary<string, TargetProfile?>(), "TargetA");
+        var overlay = new RecordingOverlayRenderer();
+        var orchestrator = new GameLoopOrchestrator(
+            new FakeChatCaptureService("ignored"),
+            new FakeChatEventParser(new ChatParseResult(new TargetEvent("TargetA", TargetMembership.Member), [])),
+            new FakeCastSpellCatalog(),
+            new FakeHeraldClientFactory(heraldClient),
+            new RecordingCcImmunityTracker(),
+            overlay);
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now, CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(1), CancellationToken.None);
+
+        // A herald failure must not leave the overlay showing "Loading..."
+        // forever — the bare name stays visible while retries back off.
+        Assert.Equal("TargetA", overlay.LastSnapshot!.Target?.Name);
+        Assert.False(overlay.LastSnapshot.Target!.IsLoading);
+        Assert.Equal("TargetA", DesktopOverlayRenderer.BuildTargetText(overlay.LastSnapshot.Target, new Dictionary<string, string>()));
+    }
+
+    [Fact]
+    public async Task TickAsync_GuildlessCompleteProfileDoesNotRequeryEveryThirtySeconds()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var heraldClient = new NamedHeraldClient(new Dictionary<string, TargetProfile?>
+        {
+            // Guildless but otherwise complete — many real players have no guild,
+            // and re-querying them every 30s burns the herald rate budget.
+            ["TargetA"] = new TargetProfile("TargetA", null, "Hero", 50, "RR1L0", 0)
+        });
+        var orchestrator = new GameLoopOrchestrator(
+            new FakeChatCaptureService("ignored"),
+            new FakeChatEventParser(new ChatParseResult(new TargetEvent("TargetA", TargetMembership.Member), [])),
+            new FakeCastSpellCatalog(),
+            new FakeHeraldClientFactory(heraldClient),
+            new RecordingCcImmunityTracker(),
+            new RecordingOverlayRenderer());
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now, CancellationToken.None);
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(1), CancellationToken.None);
+        var callsAfterResolve = heraldClient.CallCount;
+        Assert.True(callsAfterResolve > 0);
+
+        await orchestrator.TickAsync(new ScreenRegion(0, 0, 100, 30), ShardType.Eden, 10, now.AddSeconds(40), CancellationToken.None);
+
+        Assert.Equal(callsAfterResolve, heraldClient.CallCount);
     }
 
     [Fact]
