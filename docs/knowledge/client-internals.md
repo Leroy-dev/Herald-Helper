@@ -22,6 +22,17 @@ discovered without per-build offsets (structures self-locate).
   - text = rendered `std::string` @ +0xC (resists arrive as `"+14%"`)
 - Values surface via `IAdapterValueSource.LatestAdapterValues` on the
   capture chain (also feeds `summary_target` fallback for CC parsing).
+- **"adapter map not found" triage:** the registry is only instantiated in
+  some session states. Observed 2026-12-12: after a Blackthorn launcher/BTUI
+  update, an already-running game session had ZERO live maps (only static UI
+  template strings like `<Adapter>stats_hitpoints</Adapter>` remained) even
+  though the player was fully in-world — a full game relog restored all 5
+  maps / 1025 adapters. If the bind error appears mid-session after a BT
+  update or UI reload, relog before suspecting a code regression. BT's new
+  native stats panel (`btui_stats_panel.dll`, built on
+  `game1127_symbols.generated.h` + MinHook) bypasses this registry entirely —
+  if BT ever stops instantiating it for good, offsets must be recovered from
+  that DLL instead.
 
 ## Chat text arena (scrollback)
 
