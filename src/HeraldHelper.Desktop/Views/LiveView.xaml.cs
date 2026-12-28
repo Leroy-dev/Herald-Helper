@@ -146,7 +146,7 @@ public partial class LiveView : System.Windows.Controls.UserControl
     /// Renders the client's own live adapter values (read from process memory)
     /// below the mirror — the player's vitals/resists, not the target's.
     /// </summary>
-    public void UpdateClientState(IReadOnlyDictionary<string, string>? values)
+    public void UpdateClientState(IReadOnlyDictionary<string, string>? values, ClientStateSnapshot? clientState = null)
     {
         if (values is null || values.Count == 0)
         {
@@ -220,8 +220,10 @@ public partial class LiveView : System.Windows.Controls.UserControl
             : "Resists: —";
 
         // Same lines the overlay windows render — player buffs (EFFECTS array)
-        // and pet vitals/effect icons.
-        var clientState = ClientStateExtractor.Extract(values);
+        // and pet vitals/effect icons. Reuse the snapshot's extraction when the
+        // loop produced one; Extract walks ~700 adapter keys, so don't pay it
+        // twice per tick. Falls back for callers without a snapshot.
+        clientState ??= ClientStateExtractor.Extract(values);
         FillOverlayText(PlayerBuffsText, DesktopOverlayRenderer.BuildBuffLines(clientState));
         FillOverlayText(PlayerPetText, DesktopOverlayRenderer.BuildPetLines(clientState));
     }

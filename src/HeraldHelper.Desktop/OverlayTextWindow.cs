@@ -1,3 +1,4 @@
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -14,6 +15,10 @@ public sealed class OverlayTextWindow : Window
     private readonly TextBlock _mainTextBlock;
     private readonly TextBlock[] _outlineTextBlocks;
     private readonly IconImageLoader _iconLoader = new();
+    /// Fingerprint of the last rendered frame — when nothing the window draws
+    /// changed, skip the 9x inline-tree rebuild entirely. Timers still churn
+    /// (their text ticks), but target/buffs/pet/resists sit idle most ticks.
+    private string? _lastSignature;
 
     public OverlayTextWindow()
     {
@@ -80,6 +85,15 @@ public sealed class OverlayTextWindow : Window
 
     public void Update(string text, double x, double y, double fontSize, string fontFamily, MediaColor foregroundColor, MediaColor outlineColor, FontWeight? fontWeight = null)
     {
+        // Length-prefix the free text so embedded delimiters can't collide
+        // two different frames into one signature.
+        var signature = $"{x}|{y}|{fontSize}|{fontFamily}|{foregroundColor}|{outlineColor}|{fontWeight}|{text.Length}:{text}";
+        if (signature == _lastSignature)
+        {
+            return;
+        }
+        _lastSignature = signature;
+
         if (string.IsNullOrWhiteSpace(text))
         {
             Hide();
@@ -130,6 +144,13 @@ public sealed class OverlayTextWindow : Window
     {
         // Icon-only lines are legit — the pet window's effect icons have no text.
         var visible = lines.Where(l => !string.IsNullOrWhiteSpace(l.Text) || l.Icon is not null).ToList();
+        var signature = BuildSignature(visible, x, y, fontSize, fontFamily, outlineColor);
+        if (signature == _lastSignature)
+        {
+            return;
+        }
+        _lastSignature = signature;
+
         if (visible.Count == 0)
         {
             Hide();
@@ -201,6 +222,27 @@ public sealed class OverlayTextWindow : Window
         {
             Show();
         }
+    }
+
+    /// <summary>Fingerprint of everything the window would draw — text,
+    /// per-line color and icon, plus layout/style. Two calls producing the
+    /// same string render identically, so the second can be skipped.</summary>
+    private static string BuildSignature(
+        IReadOnlyList<(string Text, MediaColor Color, IconSpriteRef? Icon)> lines,
+        double x, double y, double fontSize, string fontFamily, MediaColor outlineColor)
+    {
+        var sb = new StringBuilder(256);
+        sb.Append(x).Append('|').Append(y).Append('|').Append(fontSize)
+            .Append('|').Append(fontFamily).Append('|').Append(outlineColor);
+        foreach (var line in lines)
+        {
+            // Length-prefix text + icon key so embedded separators can't forge
+            // a collision between different frames.
+            sb.Append('\\').Append(line.Text.Length).Append(':').Append(line.Text)
+                .Append(';').Append(line.Color).Append(';')
+                .Append(line.Icon?.ToString() ?? "-");
+        }
+        return sb.ToString();
     }
 
     private void ClampToScreen(double x, double y)
