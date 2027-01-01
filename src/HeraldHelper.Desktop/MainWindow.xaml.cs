@@ -568,7 +568,7 @@ public partial class MainWindow : Window
 
             var windowButton = new System.Windows.Controls.Button
             {
-                Content = "OCR Fenster wählen",
+                Content = "Choose OCR windows",
                 Margin = new Thickness(0, 0, 8, 0),
                 Padding = new Thickness(10, 5, 10, 5),
                 IsEnabled = false
