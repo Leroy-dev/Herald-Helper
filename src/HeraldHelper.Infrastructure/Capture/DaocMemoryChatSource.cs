@@ -47,6 +47,7 @@ public sealed class DaocMemoryChatSource : IChatCaptureService, IWindowAwareChat
     private string _pendingPartial = string.Empty;
     private bool _bound;
     private DateTime _lastProbe = DateTime.MinValue;
+    private DateTime _lastChatlogOffHint = DateTime.MinValue;
 
     public DaocMemoryChatSource(
         IWindowAwareChatCaptureService fallback,
@@ -171,6 +172,14 @@ public sealed class DaocMemoryChatSource : IChatCaptureService, IWindowAwareChat
             if (filePtr == 0)
             {
                 // chatlog off — nothing buffered; let the fallback cover.
+                // The game drops /chatlog at every relog/restart, so surface
+                // the state instead of failing silently — throttled, the user
+                // otherwise only sees a dead overlay with no hint why.
+                if (DateTime.UtcNow - _lastChatlogOffHint > TimeSpan.FromSeconds(60))
+                {
+                    _lastChatlogOffHint = DateTime.UtcNow;
+                    _diagnostics?.Log("[MemChat] /chatlog appears OFF in game — type /chatlog to enable live capture");
+                }
                 return null;
             }
 

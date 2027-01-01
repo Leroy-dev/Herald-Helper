@@ -57,23 +57,49 @@ public sealed class BlackthornRelayChatSource : IChatCaptureService, IWindowAwar
     public string LastChatSource =>
         _servedChat ? "bt-relay" : (_fallback as IChatCaptureSourceTelemetry)?.LastChatSource ?? "OCR";
 
-    public Task<string> CaptureChatTextAsync(ScreenRegion region, CancellationToken cancellationToken)
+    /// <summary>True once at least one chat event has actually arrived this session.
+    /// The post-overhaul launcher relay no longer forwards game chat (only player
+    /// info / positions / status effects), so claiming chat regions before proof
+    /// would starve the fallback chain and leave the overlay blind.</summary>
+    private bool ChatProven { get { lock (_sync) return _chatLinesSeen > 0; } }
+
+    public async Task<string> CaptureChatTextAsync(ScreenRegion region, CancellationToken cancellationToken)
     {
+        var relayLines = DrainLines();
+        if (!ChatProven)
+        {
+            _servedChat = false;
+            return relayLines + await (_fallback as IChatCaptureService ?? NullChatCapture.Instance)
+                .CaptureChatTextAsync(region, cancellationToken);
+        }
         _servedChat = true;
-        return Task.FromResult(DrainLines());
+        return relayLines;
     }
 
-    public Task<string> CaptureWindowTextAsync(
+    public async Task<string> CaptureWindowTextAsync(
         OcrWatchRegion watchRegion,
         ShardType shardType,
         CancellationToken cancellationToken)
     {
         if (!_regionKeys.Contains(watchRegion.Key) && !_regionKeys.Contains(watchRegion.Label))
         {
-            return _fallback.CaptureWindowTextAsync(watchRegion, shardType, cancellationToken);
+            return await _fallback.CaptureWindowTextAsync(watchRegion, shardType, cancellationToken);
+        }
+        var relayLines = DrainLines();
+        if (!ChatProven)
+        {
+            _servedChat = false;
+            return relayLines + await _fallback.CaptureWindowTextAsync(watchRegion, shardType, cancellationToken);
         }
         _servedChat = true;
-        return Task.FromResult(DrainLines());
+        return relayLines;
+    }
+
+    private sealed class NullChatCapture : IChatCaptureService
+    {
+        public static readonly NullChatCapture Instance = new();
+        public Task<string> CaptureChatTextAsync(ScreenRegion region, CancellationToken cancellationToken) =>
+            Task.FromResult(string.Empty);
     }
 
     /// <summary>Post a command to the relay command channel (e.g. SendCommandCenterCommand "who").</summary>

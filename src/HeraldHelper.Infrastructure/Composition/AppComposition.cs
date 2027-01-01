@@ -62,9 +62,12 @@ public static class AppComposition
         // session appears on disk.
         if (settings.BlackthornRelayEnabled)
         {
+            // Background: the post-overhaul launcher keeps relay credentials in
+            // process memory only, and scanning for them is far too slow for a tick.
+            var relayDiscovery = new BlackthornRelayDiscovery.BackgroundDiscovery();
             windowAwareCapture = new BlackthornRelayChatSource(
                 windowAwareCapture,
-                () => BlackthornRelayDiscovery.TryDiscover(),
+                relayDiscovery.Discover,
                 regionKeys: settings.ChatLogRegions,
                 diagnostics: diagnostics);
         }
